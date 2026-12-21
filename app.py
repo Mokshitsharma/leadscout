@@ -84,7 +84,7 @@ with tab_find:
                  f"phone: {(df.phone.fillna('') != '').sum()} | email: {(df.email.fillna('') != '').sum()} | "
                  f"website: {(df.website.fillna('') != '').sum()}")
         st.dataframe(df[["name", "category", "temperature", "score", "phone", "email", "website", "area", "pincode", "address"]],
-                     use_container_width=True, hide_index=True)
+                     width="stretch", hide_index=True)
         st.download_button("Download Excel", to_excel(df), file_name="leads.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
@@ -113,7 +113,7 @@ with tab_leads:
     df = load_df(("WHERE " + " AND ".join(cond)) if cond else "", tuple(params))
     st.write(f"**{len(df)}** leads")
     st.dataframe(df[["name", "category", "temperature", "score", "software", "phone", "email", "website", "area", "pincode", "status"]],
-                 use_container_width=True, hide_index=True)
+                 width="stretch", hide_index=True)
 
     c1, c2 = st.columns([1, 3])
     top_n = c1.number_input("AI pitch for top N without one", 1, 30, 6)
@@ -196,7 +196,7 @@ with tab_ask:
             cols, rows = db.run_readonly(sql)
             res = pd.DataFrame(rows, columns=cols)
             st.write(f"**{len(res)}** rows")
-            st.dataframe(res, use_container_width=True, hide_index=True)
+            st.dataframe(res, width="stretch", hide_index=True)
             st.download_button("Download result (Excel)", to_excel(res, "Result"), file_name="query_result.xlsx",
                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", disabled=res.empty)
         except Exception as e:
