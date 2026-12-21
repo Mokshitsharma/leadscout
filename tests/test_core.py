@@ -63,3 +63,11 @@ def test_readonly_runner_and_upsert():
     con.close()
     cols, rows = db.run_readonly("```sql\nSELECT name, email, score FROM leads;\n```", path)
     assert rows == [("A", "a@x.in", 75)]  # blank email did not wipe the old one
+
+
+def test_locality_from_address_text():
+    from leadscout.geo import locality_from
+    assert locality_from("Scheme No. 54, Vijay Nagar", "Indore") == "Vijay Nagar"
+    assert locality_from("Opp Bhandari Hospital", "Indore") == ""
+    assert locality_from("Usha Nagar Extension,Indore", "Indore") == "Usha Nagar Extension"
+    assert locality_from("MG road,khajuri bazaar", "Indore") == "Khajuri Bazaar"

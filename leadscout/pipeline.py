@@ -1,6 +1,6 @@
 """Search -> OSM places -> website crawl -> area/pincode fill -> score -> save."""
 
-from . import ai, db, osm
+from . import ai, db, geo, osm
 from .categories import match_category
 from .enrich import enrich_leads
 from .scoring import default_software, score_lead
@@ -25,21 +25,49 @@ def plan_search(text: str, default_place: str = "Indore, Madhya Pradesh, India",
     return {"categories": cats, "place": place, "radius_km": radius_km, "name_words": [] if cats else [text.split(" near ")[0].strip()]}
 
 
-def fill_area(con, leads: list[dict], limit: int = 300, progress=None) -> None:
+def _reverse_cached(con, lead) -> dict:
+    key = f"{round(lead['lat'], 3)},{round(lead['lon'], 3)}"  # ~100 m cell, shared by neighbours
+    hit = db.geo_get(con, key)
+    if not hit:
+        try:
+            r = osm.reverse(lead["lat"], lead["lon"])
+            hit = {"area": r["area"], "pincode": r["pincode"]}
+            db.geo_put(con, key, hit["area"], hit["pincode"])
+        except Exception:
+            hit = {"area": "", "pincode": ""}
+    return hit
+
+
+def _pin_cached(con, area: str, city: str) -> str:
+    key = f"pin:{area.lower()}|{city.lower()}"
+    hit = db.geo_get(con, key)
+    if hit is None:
+        pin = geo.pincode_for_area(area, city)
+        db.geo_put(con, key, area, pin)
+        return pin
+    return hit["pincode"]
+
+
+def fill_area(con, leads: list[dict], limit: int = 400, progress=None) -> None:
+    """1) locality from the address text, 2) pincode from India Post by locality,
+    3) Nominatim reverse lookup only for what is still missing (1 request/second)."""
+    for lead in leads:
+        if not lead.get("area"):
+            lead["area"] = geo.locality_from(lead.get("street") or lead.get("address", ""), lead.get("city", ""))
     todo = [l for l in leads if (not l.get("area") or not l.get("pincode")) and l.get("lat")][:limit]
     for i, lead in enumerate(todo, 1):
-        key = f"{round(lead['lat'], 3)},{round(lead['lon'], 3)}"  # ~100 m cell, shared by neighbours
-        hit = db.geo_get(con, key)
-        if not hit:
-            try:
-                r = osm.reverse(lead["lat"], lead["lon"])
-                hit = {"area": r["area"], "pincode": r["pincode"]}
-                db.geo_put(con, key, hit["area"], hit["pincode"])
-            except Exception:
-                hit = {"area": "", "pincode": ""}
-        lead["area"] = lead.get("area") or hit["area"]
-        lead["pincode"] = lead.get("pincode") or hit["pincode"]
-        if lead["area"] and lead["area"] not in (lead.get("address") or ""):
+        if lead.get("area") and not lead.get("pincode"):
+            lead["pincode"] = _pin_cached(con, lead["area"], lead.get("city", ""))
+        if not lead.get("area") or not lead.get("pincode"):
+            hit = _reverse_cached(con, lead)
+            generic = not hit["area"] or hit["area"].lower().endswith(" city") or hit["area"].lower() == (lead.get("city") or "").lower()
+            if not lead.get("area") and not generic:
+                lead["area"] = hit["area"]
+            if not lead.get("pincode") and lead.get("area") and lead["area"] != hit["area"]:
+                lead["pincode"] = _pin_cached(con, lead["area"], lead.get("city", ""))
+            if not lead.get("pincode") and not generic:
+                lead["pincode"] = hit["pincode"]  # Nominatim postcode, only when it resolved a real locality
+        if lead.get("area") and lead["area"].lower() not in (lead.get("address") or "").lower():
             lead["address"] = ", ".join(x for x in (lead.get("address"), lead["area"]) if x)
         if progress:
             progress(i, len(todo))
@@ -47,7 +75,7 @@ def fill_area(con, leads: list[dict], limit: int = 300, progress=None) -> None:
 
 def run_search(con, plan: dict, search_label: str, crawl: bool = True, fill: bool = True, log=print) -> list[dict]:
     log(f"Finding {', '.join(plan['categories'] or plan['name_words'])} within {plan['radius_km']:.0f} km of {plan['place']}...")
-    leads, display = osm.find_businesses(plan["categories"], plan["place"], plan["radius_km"], plan["name_words"])
+    leads, display = osm.find_businesses(plan["categories"], plan["place"], plan["radius_km"], plan["name_words"], log=log)
     log(f"Found {len(leads)} businesses around {display}.")
     if crawl:
         n = sum(1 for l in leads if l.get("website"))

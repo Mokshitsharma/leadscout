@@ -37,7 +37,7 @@ def score_lead(lead: dict) -> tuple[int, str, str]:
         s -= 25
         why.append("chain/brand: head office decides (-25)")
     s = max(0, min(100, s))
-    label = "Hot" if s >= 60 else "Warm" if s >= 40 else "Cold"
+    label = "Hot" if s >= 75 else "Warm" if s >= 50 else "Cold"
     return s, label, "; ".join(why)
 
 

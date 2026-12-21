@@ -17,6 +17,7 @@ OVERPASS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ]
 
 _last_nominatim = 0.0
@@ -53,6 +54,11 @@ def build_query(categories: list[str], lat: float, lon: float, radius_m: int, na
     for cat in categories:
         for k, v in CATEGORIES[cat]["tags"]:
             parts.append(f'nwr["{k}"="{v}"](around:{radius_m},{lat},{lon});')
+        # many places are mis-tagged: also match category words in the name, on business-type objects only
+        words = "|".join(re.escape(w) for w in CATEGORIES[cat]["words"] if len(w) > 3 or w == "gym")
+        if words:
+            for key in ("amenity", "shop", "leisure", "office", "healthcare"):
+                parts.append(f'nwr["{key}"]["name"~"{words}",i](around:{radius_m},{lat},{lon});')
     for w in name_words or []:
         w = re.sub(r'[^\w\s-]', "", w).strip()
         if w:
@@ -60,19 +66,29 @@ def build_query(categories: list[str], lat: float, lon: float, radius_m: int, na
     return f"[out:json][timeout:90];({''.join(parts)});out center tags;"
 
 
-def run_overpass(query: str) -> list[dict]:
+def run_overpass(query: str, rounds: int = 4, log=None) -> list[dict]:
+    """Public servers get busy: try every mirror, then back off (5, 10, 20 s...) and try again."""
     last = None
-    for url in OVERPASS:
-        for attempt in range(2):
+    for rnd in range(rounds):
+        for url in OVERPASS:
             try:
-                r = requests.post(url, data={"data": query}, headers=UA, timeout=120)
-                if r.status_code == 200:
-                    return r.json()["elements"]
-                last = f"{url} HTTP {r.status_code}"
+                r = requests.post(url, data={"data": query}, headers=UA, timeout=150)
+                if r.status_code == 200 and "json" in r.headers.get("content-type", ""):
+                    data = r.json()
+                    remark = data.get("remark") or ""
+                    if "error" not in remark.lower():  # a timed-out query returns 200 + an error remark
+                        return data["elements"]
+                    last = f"{url.split('/')[2]}: {remark[:100]}"
+                    continue
+                last = f"{url.split('/')[2]}: HTTP {r.status_code} {r.text[:80]!r}"
             except (requests.RequestException, ValueError, KeyError) as e:
-                last = f"{url} {e}"
-            time.sleep(2 * (attempt + 1))
-    raise RuntimeError(f"All Overpass servers failed: {last}")
+                last = f"{url.split('/')[2]}: {e}"
+        if rnd < rounds - 1:
+            wait = 5 * 2 ** rnd
+            if log:
+                log(f"OSM servers busy, retrying in {wait} s...")
+            time.sleep(wait)
+    raise RuntimeError(f"OpenStreetMap servers are busy right now, try again in a few minutes. Last error: {last}")
 
 
 def _first(tags: dict, *keys: str) -> str:
@@ -132,15 +148,16 @@ def to_lead(el: dict, wanted: list[str], city: str) -> dict | None:
         "lon": lon,
         "opening_hours": _first(tags, "opening_hours"),
         "socials": ", ".join(x for x in (_first(tags, "contact:instagram"), _first(tags, "contact:facebook")) if x),
+        "street": _first(tags, "addr:street"),
         "is_chain": int(bool(tags.get("brand") or tags.get("brand:wikidata"))),
         "maps_link": f"https://www.google.com/maps/search/?api=1&query={lat},{lon}" if lat else "",
     }
 
 
-def find_businesses(categories: list[str], place: str, radius_km: float, name_words: list[str] | None = None) -> tuple[list[dict], str]:
+def find_businesses(categories: list[str], place: str, radius_km: float, name_words: list[str] | None = None, log=None) -> tuple[list[dict], str]:
     lat, lon, display = geocode(place)
     city = place.split(",")[0].strip().title()
-    els = run_overpass(build_query(categories, lat, lon, int(radius_km * 1000), name_words))
+    els = run_overpass(build_query(categories, lat, lon, int(radius_km * 1000), name_words), log=log)
     leads, seen = [], set()
     for el in els:
         lead = to_lead(el, categories, city)
