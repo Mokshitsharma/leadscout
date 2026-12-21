@@ -1,0 +1,150 @@
+"""Find businesses with OpenStreetMap: Nominatim (geocoding) + Overpass (places).
+
+Both are free public APIs. Fair-use rules respected: one Nominatim request per second,
+an identifying User-Agent, and a mirror fallback for Overpass when one server is busy.
+"""
+
+import re
+import time
+
+import requests
+
+from .categories import CATEGORIES, match_category
+
+UA = {"User-Agent": "leadscout/0.1 (local lead research tool)"}
+NOMINATIM = "https://nominatim.openstreetmap.org"
+OVERPASS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+]
+
+_last_nominatim = 0.0
+
+
+def _nominatim(path: str, params: dict) -> dict | list:
+    global _last_nominatim
+    wait = 1.1 - (time.time() - _last_nominatim)
+    if wait > 0:
+        time.sleep(wait)
+    _last_nominatim = time.time()
+    r = requests.get(f"{NOMINATIM}/{path}", params={**params, "format": "json"}, headers=UA, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
+def geocode(place: str) -> tuple[float, float, str]:
+    res = _nominatim("search", {"q": place, "limit": 1, "countrycodes": "in"}) or _nominatim("search", {"q": place, "limit": 1})
+    if not res:
+        raise ValueError(f"Place not found: {place}")
+    return float(res[0]["lat"]), float(res[0]["lon"]), res[0]["display_name"]
+
+
+def reverse(lat: float, lon: float) -> dict:
+    """Area + pincode for a point."""
+    data = _nominatim("reverse", {"lat": lat, "lon": lon, "zoom": 17, "addressdetails": 1})
+    a = data.get("address", {}) if isinstance(data, dict) else {}
+    area = next((a[k] for k in ("suburb", "neighbourhood", "residential", "quarter", "city_district", "village") if a.get(k)), "")
+    return {"area": area, "pincode": a.get("postcode", ""), "city": a.get("city") or a.get("town") or a.get("state_district", "")}
+
+
+def build_query(categories: list[str], lat: float, lon: float, radius_m: int, name_words: list[str] | None = None) -> str:
+    parts = []
+    for cat in categories:
+        for k, v in CATEGORIES[cat]["tags"]:
+            parts.append(f'nwr["{k}"="{v}"](around:{radius_m},{lat},{lon});')
+    for w in name_words or []:
+        w = re.sub(r'[^\w\s-]', "", w).strip()
+        if w:
+            parts.append(f'nwr["name"~"{w}",i](around:{radius_m},{lat},{lon});')
+    return f"[out:json][timeout:90];({''.join(parts)});out center tags;"
+
+
+def run_overpass(query: str) -> list[dict]:
+    last = None
+    for url in OVERPASS:
+        for attempt in range(2):
+            try:
+                r = requests.post(url, data={"data": query}, headers=UA, timeout=120)
+                if r.status_code == 200:
+                    return r.json()["elements"]
+                last = f"{url} HTTP {r.status_code}"
+            except (requests.RequestException, ValueError, KeyError) as e:
+                last = f"{url} {e}"
+            time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"All Overpass servers failed: {last}")
+
+
+def _first(tags: dict, *keys: str) -> str:
+    for k in keys:
+        if tags.get(k):
+            return tags[k].strip()
+    return ""
+
+
+def _phones(tags: dict) -> str:
+    raw = ";".join(tags[k] for k in ("phone", "contact:phone", "mobile", "contact:mobile", "phone:mobile") if tags.get(k))
+    seen = []
+    for p in re.split(r"[;,/]", raw):
+        p = re.sub(r"[^\d+]", "", p)
+        if len(re.sub(r"\D", "", p)) >= 8 and p not in seen:
+            seen.append(p)
+    return ", ".join(seen)
+
+
+def category_of(tags: dict, wanted: list[str]) -> str:
+    for cat in wanted:
+        if any(tags.get(k) == v for k, v in CATEGORIES[cat]["tags"]):
+            return cat
+    for cat, c in CATEGORIES.items():
+        if any(tags.get(k) == v for k, v in c["tags"]):
+            return cat
+    by_name = match_category(tags.get("name", ""))
+    return by_name[0] if by_name else "other"
+
+
+def to_lead(el: dict, wanted: list[str], city: str) -> dict | None:
+    tags = el.get("tags", {})
+    name = _first(tags, "name", "name:en", "brand")
+    if not name:
+        return None
+    lat = el.get("lat") or el.get("center", {}).get("lat")
+    lon = el.get("lon") or el.get("center", {}).get("lon")
+    street = ", ".join(x for x in (_first(tags, "addr:housenumber"), _first(tags, "addr:housename"), _first(tags, "addr:street")) if x)
+    area = _first(tags, "addr:suburb", "addr:neighbourhood", "addr:district", "addr:place")
+    city_t = _first(tags, "addr:city") or city
+    address = _first(tags, "addr:full") or ", ".join(x for x in (street, area, city_t) if x)
+    website = _first(tags, "website", "contact:website", "url")
+    if website and not website.startswith("http"):
+        website = "http://" + website
+    return {
+        "osm_id": f"{el['type']}/{el['id']}",
+        "name": name,
+        "category": category_of(tags, wanted),
+        "phone": _phones(tags),
+        "email": _first(tags, "email", "contact:email").lower(),
+        "website": website,
+        "address": address,
+        "area": area,
+        "pincode": _first(tags, "addr:postcode"),
+        "city": city_t,
+        "lat": lat,
+        "lon": lon,
+        "opening_hours": _first(tags, "opening_hours"),
+        "socials": ", ".join(x for x in (_first(tags, "contact:instagram"), _first(tags, "contact:facebook")) if x),
+        "is_chain": int(bool(tags.get("brand") or tags.get("brand:wikidata"))),
+        "maps_link": f"https://www.google.com/maps/search/?api=1&query={lat},{lon}" if lat else "",
+    }
+
+
+def find_businesses(categories: list[str], place: str, radius_km: float, name_words: list[str] | None = None) -> tuple[list[dict], str]:
+    lat, lon, display = geocode(place)
+    city = place.split(",")[0].strip().title()
+    els = run_overpass(build_query(categories, lat, lon, int(radius_km * 1000), name_words))
+    leads, seen = [], set()
+    for el in els:
+        lead = to_lead(el, categories, city)
+        if lead and lead["osm_id"] not in seen:
+            seen.add(lead["osm_id"])
+            leads.append(lead)
+    return leads, display
