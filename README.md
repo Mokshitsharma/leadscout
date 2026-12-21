@@ -4,6 +4,15 @@ Find local businesses (dentists, cafes, gyms, salons, coaching centres and more)
 most likely to buy software, and get a ready pitch, a Hinglish call script and a cold email for each one.
 Ask questions about your leads in plain English (text-to-SQL) and download everything as Excel.
 
+## Chat
+
+The **Chat** tab takes one plain-English message and does the rest:
+
+- `find 20 cafes near Vijay Nagar Indore`: searches online (OSM + websites), saves the leads, shows the best 20
+  and gives you an Excel file. If the area has too few, the radius is widened once.
+- `which of those have a phone number?` / `show hot dentists with email`: Gemini writes one read-only SQL query
+  over your saved leads; you see the SQL, the table and an Excel download. Follow-ups like "those" use the last search.
+
 ## How it works
 
 1. **Search**: type `dental clinics near Indore`. Gemini turns it into categories + place + radius

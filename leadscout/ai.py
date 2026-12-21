@@ -104,3 +104,46 @@ Leads: {json.dumps(slim, ensure_ascii=False)}"""
         if isinstance(it, dict) and it.get("osm_id"):
             out[it["osm_id"]] = {k: str(it.get(k, "")) for k in ("software", "pitch_reason", "call_script", "email_subject", "email_body")}
     return out
+
+
+def route_chat(message: str, history: list[dict]) -> dict:
+    """Decide what a chat message wants: find new businesses, query saved leads, or just a reply."""
+    past = "\n".join(f"{m['role']}: {m['content'][:300]}"
+                     + (f" [these leads are saved with search = '{m['search']}']" if m.get("search") else "")
+                     for m in history[-6:])
+    prompt = f"""You are the chat brain of a lead-finding tool for a software agency in India.
+The user either wants NEW businesses found online ("find 20 cafes near Vijay Nagar Indore"), or wants to look at
+leads ALREADY SAVED in the database ("show hot gyms with email", "how many dentists have no website"), or is chatting.
+Allowed categories: {', '.join(CATEGORIES)}.
+{SCHEMA_FOR_AI}
+Return JSON:
+{{"action": "find" | "query" | "chat",
+  "categories": [allowed keys]            (find only),
+  "name_words": [words to match in names] (find only, only if no category fits),
+  "place": "Locality, City, State, India" (find only; keep the locality, e.g. "Vijay Nagar, Indore, Madhya Pradesh, India"),
+  "radius_km": number (find only; 3 for a locality/area, 10 for a whole city, max 40),
+  "limit": integer (how many leads they want; default 25 for find, 200 for query),
+  "sql": "one SQLite SELECT" (query only; rules: no semicolons inside, LOWER() + LIKE '%x%' for text, '' and NULL both
+         mean missing, ORDER BY score DESC unless asked, useful columns: name, category, phone, email, website, address,
+         area, pincode, score, temperature, software),
+  (For follow-ups about earlier results like "those", "them", "these", filter with search = '<saved search>'
+   from the chat below instead of guessing an area.)
+  "reply": "one short friendly sentence saying what you are doing, or the answer if action is chat"}}
+Recent chat:
+{past}
+user: {message}"""
+    data = generate_json(prompt)
+    action = data.get("action") if data.get("action") in ("find", "query", "chat") else "chat"
+    out = {"action": action, "reply": str(data.get("reply") or "")}
+    try:
+        out["limit"] = max(1, min(500, int(data.get("limit") or (25 if action == "find" else 200))))
+    except (TypeError, ValueError):
+        out["limit"] = 25
+    if action == "find":
+        cats = [c for c in data.get("categories", []) if c in CATEGORIES]
+        out.update(categories=cats, place=data.get("place") or "",
+                   radius_km=float(min(40, max(1, data.get("radius_km") or 5))),
+                   name_words=[] if cats else [w for w in data.get("name_words", []) if isinstance(w, str)][:3])
+    elif action == "query":
+        out["sql"] = data.get("sql") or ""
+    return out

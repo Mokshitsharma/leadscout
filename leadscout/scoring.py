@@ -44,5 +44,6 @@ def score_lead(lead: dict) -> tuple[int, str, str]:
 def default_software(lead: dict) -> str:
     ideas = CATEGORIES.get(lead.get("category", ""), {}).get("software", ["Business website + WhatsApp enquiry automation"])
     if not lead.get("website"):
-        return "Website + " + ideas[0][0].lower() + ideas[0][1:]
+        first = ideas[0] if ideas[0][:2].isupper() else ideas[0][0].lower() + ideas[0][1:]  # keep "QR", "OPD"
+        return "Website + " + first
     return ideas[0]

@@ -52,6 +52,8 @@ def fill_area(con, leads: list[dict], limit: int = 400, progress=None) -> None:
     """1) locality from the address text, 2) pincode from India Post by locality,
     3) Nominatim reverse lookup only for what is still missing (1 request/second)."""
     for lead in leads:
+        if (lead.get("area") or "").strip().lower() in ((lead.get("city") or "").lower(), "india"):
+            lead["area"] = ""  # "Indore" is not an area
         if not lead.get("area"):
             lead["area"] = geo.locality_from(lead.get("street") or lead.get("address", ""), lead.get("city", ""))
     todo = [l for l in leads if (not l.get("area") or not l.get("pincode")) and l.get("lat")][:limit]
@@ -73,7 +75,9 @@ def fill_area(con, leads: list[dict], limit: int = 400, progress=None) -> None:
             progress(i, len(todo))
 
 
-def run_search(con, plan: dict, search_label: str, crawl: bool = True, fill: bool = True, log=print) -> list[dict]:
+def run_search(con, plan: dict, search_label: str, crawl: bool = True, fill: bool = True, log=print,
+               top: int | None = None) -> list[dict]:
+    """top: only fill area/pincode for the best `top` leads (faster when you need e.g. 20)."""
     log(f"Finding {', '.join(plan['categories'] or plan['name_words'])} within {plan['radius_km']:.0f} km of {plan['place']}...")
     leads, display = osm.find_businesses(plan["categories"], plan["place"], plan["radius_km"], plan["name_words"], log=log)
     log(f"Found {len(leads)} businesses around {display}.")
@@ -81,12 +85,13 @@ def run_search(con, plan: dict, search_label: str, crawl: bool = True, fill: boo
         n = sum(1 for l in leads if l.get("website"))
         log(f"Reading {n} business websites for email/phone...")
         enrich_leads(leads)
-    if fill:
-        log("Filling missing area and pincode (1 lookup per second, cached)...")
-        fill_area(con, leads)
     for lead in leads:
         lead["score"], lead["temperature"], lead["score_reasons"] = score_lead(lead)
         lead["software"] = default_software(lead)
+    leads.sort(key=lambda l: (-l["score"], l["name"]))
+    if fill:
+        log("Filling missing area and pincode (1 lookup per second, cached)...")
+        fill_area(con, leads[:top] if top else leads)
     db.upsert_leads(con, leads, search_label)
     log(f"Saved {len(leads)} leads.")
     return leads

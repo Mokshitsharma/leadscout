@@ -5,7 +5,7 @@ import os
 import pandas as pd
 import streamlit as st
 
-from leadscout import ai, db
+from leadscout import ai, chat, db
 from leadscout.categories import CATEGORIES
 from leadscout.export import to_excel
 from leadscout.pipeline import plan_search, run_search
@@ -45,7 +45,53 @@ with st.sidebar:
     st.caption("Data: OpenStreetMap + each business's own website. Score uses reachability, digital gap and "
                "an estimated category demand, not real search volume.")
 
-tab_find, tab_leads, tab_ask = st.tabs(["Find leads", "Leads & pitch", "Ask your data"])
+tab_chat, tab_find, tab_leads, tab_ask = st.tabs(["Chat", "Find leads", "Leads & pitch", "Ask your data"])
+
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def show_answer(msg: dict, idx: int) -> None:
+    st.markdown(msg["content"])
+    if msg.get("sql"):
+        with st.expander("SQL"):
+            st.code(msg["sql"], language="sql")
+    if msg.get("df") is not None and not msg["df"].empty:
+        st.dataframe(msg["df"], width="stretch", hide_index=True)
+        st.download_button("Download Excel", msg["xlsx"], file_name=msg["file_name"], mime=XLSX, key=f"dl_chat_{idx}")
+
+
+# ---------------- chat ----------------
+with tab_chat:
+    st.caption("Type what you need: *find 20 cafes near Vijay Nagar Indore* (searches online) or "
+               "*show hot dentists with email* (searches saved leads). You get a table and an Excel file.")
+    if "chat" not in st.session_state:
+        st.session_state["chat"] = []
+    box = st.container()
+    prompt = st.chat_input("find 20 cafes near Vijay Nagar Indore")
+    with box:
+        for i, msg in enumerate(st.session_state["chat"]):
+            with st.chat_message(msg["role"]):
+                show_answer(msg, i) if msg["role"] == "assistant" else st.markdown(msg["content"])
+        if prompt:
+            history = [{"role": m["role"], "content": m["content"], "search": m.get("search")} for m in st.session_state["chat"]]
+            st.session_state["chat"].append({"role": "user", "content": prompt})
+            with st.chat_message("user"):
+                st.markdown(prompt)
+            with st.chat_message("assistant"):
+                with st.status("Working...", expanded=True) as status:
+                    try:
+                        res = chat.handle(con, prompt, history, log=st.write)
+                        status.update(label="Done", state="complete", expanded=False)
+                    except Exception as e:
+                        status.update(label="Failed", state="error")
+                        res = {"text": f"Sorry, that failed: {e}", "df": None}
+                msg = {"role": "assistant", "content": res["text"], "df": res.get("df"), "sql": res.get("sql"),
+                       "search": res.get("search"), "file_name": res.get("file_name", "leads.xlsx")}
+                if msg["df"] is not None and not msg["df"].empty:
+                    msg["xlsx"] = to_excel(msg["df"])
+                st.session_state["chat"].append(msg)
+                show_answer(msg, len(st.session_state["chat"]) - 1)
+
 
 # ---------------- find ----------------
 with tab_find:

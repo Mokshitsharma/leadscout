@@ -71,3 +71,18 @@ def test_locality_from_address_text():
     assert locality_from("Opp Bhandari Hospital", "Indore") == ""
     assert locality_from("Usha Nagar Extension,Indore", "Indore") == "Usha Nagar Extension"
     assert locality_from("MG road,khajuri bazaar", "Indore") == "Khajuri Bazaar"
+
+
+def test_chat_fallback_route_without_ai(monkeypatch):
+    from leadscout import chat
+    monkeypatch.setattr(chat.ai, "available", lambda: False)
+    r = chat._fallback_route("find 20 cafes near Vijay Nagar Indore")
+    assert r["action"] == "find" and r["limit"] == 20 and r["categories"] == ["cafe"]
+    assert "vijay nagar indore" in r["place"]
+    assert chat._fallback_route("hello")["action"] == "chat"
+
+
+def test_junk_phone_dropped():
+    from leadscout.osm import _phones
+    assert _phones({"phone": "100000000"}) == ""
+    assert _phones({"phone": "9999999999; +91 7879903261"}) == "+917879903261"

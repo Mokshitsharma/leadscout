@@ -35,10 +35,13 @@ def _nominatim(path: str, params: dict) -> dict | list:
 
 
 def geocode(place: str) -> tuple[float, float, str]:
-    res = _nominatim("search", {"q": place, "limit": 1, "countrycodes": "in"}) or _nominatim("search", {"q": place, "limit": 1})
+    res = _nominatim("search", {"q": place, "limit": 8, "countrycodes": "in"}) or _nominatim("search", {"q": place, "limit": 8})
     if not res:
         raise ValueError(f"Place not found: {place}")
-    return float(res[0]["lat"]), float(res[0]["lon"]), res[0]["display_name"]
+    # "Vijay Nagar, Indore" first returns a park named "Vijay Nagar Udhyaan" elsewhere: prefer real places
+    rank = {"place": 0, "boundary": 1, "highway": 2}
+    best = min(enumerate(res), key=lambda ix: (rank.get(ix[1].get("class"), 3), ix[0]))[1]
+    return float(best["lat"]), float(best["lon"]), best["display_name"]
 
 
 def reverse(lat: float, lon: float) -> dict:
@@ -103,7 +106,9 @@ def _phones(tags: dict) -> str:
     seen = []
     for p in re.split(r"[;,/]", raw):
         p = re.sub(r"[^\d+]", "", p)
-        if len(re.sub(r"\D", "", p)) >= 8 and p not in seen:
+        digits = re.sub(r"\D", "", p)
+        # 10+ digits (mobile or STD+landline); drop junk like 100000000 / 9999999999
+        if len(digits) >= 10 and len(set(digits[-10:])) > 2 and p not in seen:
             seen.append(p)
     return ", ".join(seen)
 
